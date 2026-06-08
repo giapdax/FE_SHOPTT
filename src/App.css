@@ -496,9 +496,20 @@ main {
 .cart-total,
 .inline-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.hidden-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
 }
 
 .product-row strong,
@@ -587,6 +598,24 @@ main {
   gap: 10px;
 }
 
+.phone-verification-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--page);
+}
+
+.phone-verification-card .panel-heading {
+  margin-bottom: 0;
+}
+
+.phone-verification-card h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
 .success-text {
   margin: 0;
   color: #236c3a;
@@ -670,6 +699,10 @@ main {
   display: grid;
   gap: 14px;
   padding: 16px;
+}
+
+.carrier-admin-panel {
+  grid-column: 1 / -1;
 }
 
 .bar-list {
@@ -818,8 +851,60 @@ main {
   padding: 12px;
 }
 
+.active-list-heading {
+  display: grid;
+  grid-template-columns: minmax(90px, auto) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
 .active-list h4 {
   margin: 0;
+}
+
+.admin-search-input {
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.pagination-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.pagination-controls span {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 800;
+}
+
+.pagination-controls div {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.order-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.order-filter-grid input,
+.order-filter-grid select {
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
 }
 
 .toggle-row {
@@ -855,7 +940,8 @@ main {
   gap: 14px;
 }
 
-.admin-grid form {
+.admin-grid form,
+.admin-grid .admin-card {
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -865,6 +951,46 @@ main {
 .admin-grid h3 {
   margin: 0;
   color: var(--ink);
+}
+
+.voucher-list-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.voucher-list {
+  display: grid;
+  gap: 10px;
+}
+
+.voucher-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) minmax(120px, 0.7fr) minmax(120px, 0.7fr) minmax(96px, 0.5fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.carrier-row {
+  grid-template-columns: minmax(170px, 1fr) minmax(180px, 0.8fr) minmax(150px, 0.7fr) minmax(120px, 0.55fr) minmax(220px, auto);
+}
+
+.voucher-row p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
+.voucher-row span {
+  color: var(--ink);
+  font-size: 0.86rem;
+  font-weight: 800;
+}
+
+.carrier-shipment-card {
+  grid-template-columns: minmax(240px, 1fr) minmax(150px, 0.6fr) minmax(170px, 0.7fr) minmax(150px, 0.6fr);
 }
 
 .compact-grid {
@@ -1236,7 +1362,11 @@ main {
   }
 
   .bar-row,
-  .toggle-row {
+  .toggle-row,
+  .active-list-heading,
+  .order-filter-grid,
+  .pagination-controls,
+  .voucher-row {
     grid-template-columns: 1fr;
   }
 

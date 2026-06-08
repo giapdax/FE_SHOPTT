@@ -6,6 +6,10 @@ export const adminApi = {
   updateUserStatus: (id, status) => apiRequest(`/api/admin/users/${id}/status`, { method: 'PATCH', body: jsonBody({ status }) }),
   updateUserRole: (id, roleCode, enabled) =>
     apiRequest(`/api/admin/users/${id}/roles`, { method: 'PATCH', body: jsonBody({ roleCode, enabled }) }),
+  getCarriers: () => apiRequest('/api/admin/carriers'),
+  createCarrier: (payload) => apiRequest('/api/admin/carriers', { method: 'POST', body: jsonBody(payload) }),
+  updateCarrier: (id, payload) => apiRequest(`/api/admin/carriers/${id}`, { method: 'PUT', body: jsonBody(payload) }),
+  setCarrierActive: (id, active) => apiRequest(`/api/admin/carriers/${id}/active?active=${active}`, { method: 'PATCH' }),
   logoutUserDevices: (id) => apiRequest(`/api/admin/users/${id}/logout-all`, { method: 'POST' }),
   logoutAllUsers: () => apiRequest('/api/admin/users/logout-all', { method: 'POST' }),
   setBrandActive: (id, active) => apiRequest(`/api/brands/${id}/active?active=${active}`, { method: 'PATCH' }),

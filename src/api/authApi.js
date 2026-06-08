@@ -11,10 +11,12 @@ export const authApi = {
   login: (payload) => apiRequest('/api/auth/login', { method: 'POST', body: jsonBody(payload) }),
   register: (payload) => apiRequest('/api/auth/register', { method: 'POST', body: jsonBody(payload) }),
   googleLoginUrl: () => backendUrl('/oauth2/authorization/google'),
-  me: () => apiRequest('/api/auth/me'),
+  me: (retry = true) => apiRequest('/api/auth/me', {}, retry),
   refresh: () => apiRequest('/api/auth/refreshToken', { method: 'POST' }),
   logout: () => apiRequest('/api/auth/logout', { method: 'POST' }),
   logoutAll: () => apiRequest('/api/auth/logout-all', { method: 'POST' }),
+  sendPhoneOtp: (payload) => apiRequest('/api/auth/phone-otp/send', { method: 'POST', body: jsonBody(payload) }),
+  verifyPhoneOtp: (payload) => apiRequest('/api/auth/phone-otp/verify', { method: 'POST', body: jsonBody(payload) }),
   resendVerify: () => apiRequest('/api/auth/resend-verify-user'),
   verifyUser: (token) => apiRequest(`/api/auth/verify-user?token=${encodeURIComponent(token)}`),
 }

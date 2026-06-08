@@ -8,6 +8,11 @@ export const catalogApi = {
   getStores: () => apiRequest('/api/stores'),
   getPickupCandidates: (params) => apiRequest(`/api/stores/pickup-candidates?${new URLSearchParams(params)}`),
   getInventoryByVariant: (variantId) => apiRequest(`/api/inventory/variants/${variantId}`),
+  importCatalog: (file) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    return apiRequest('/api/catalog/import', { method: 'POST', body: formData })
+  },
   createBrand: (payload) => apiRequest('/api/brands', { method: 'POST', body: jsonBody(payload) }),
   updateBrand: (id, payload) => apiRequest(`/api/brands/${id}`, { method: 'PUT', body: jsonBody(payload) }),
   createCategory: (payload) => apiRequest('/api/categories', { method: 'POST', body: jsonBody(payload) }),

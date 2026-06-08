@@ -1,9 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
-  BarChart3,
   Ban,
-  Boxes,
   ChevronDown,
   CircleDollarSign,
   Gem,
@@ -18,7 +16,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  ShieldCheck,
   ShoppingBag,
   Store,
   ToggleLeft,
@@ -27,11 +24,13 @@ import {
   Truck,
   UserRound,
   UsersRound,
+  Upload,
 } from 'lucide-react'
 import { addressApi } from './api/addressApi'
 import { adminApi } from './api/adminApi'
 import { authApi } from './api/authApi'
 import { cartApi } from './api/cartApi'
+import { carrierApi } from './api/carrierApi'
 import { catalogApi } from './api/catalogApi'
 import { checkoutApi } from './api/checkoutApi'
 import { ghnApi } from './api/ghnApi'
@@ -56,6 +55,7 @@ const initialAddress = {
   detailAddress: '',
   defaultAddress: true,
 }
+const adminPageSize = 8
 const orderStatuses = [
   'PENDING_PAYMENT',
   'PAYMENT_FAILED',
@@ -73,11 +73,69 @@ const orderStatuses = [
   'REFUNDED',
   'NEED_MANUAL_PROCESSING',
 ]
-const defaultVoucherStartsAt = new Date().toISOString().slice(0, 16)
-const defaultVoucherEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 16)
 const fallbackGhnProvinces = [{ ProvinceID: 202, ProvinceName: 'Da Nang' }]
 const fallbackGhnDistricts = [{ DistrictID: 1524, DistrictName: 'Hai Chau', ProvinceID: 202 }]
 const fallbackGhnWards = [{ WardCode: '40101', WardName: 'Thach Thang', DistrictID: 1524 }]
+const emptyStoreForm = {
+  code: '',
+  name: '',
+  phone: '',
+  provinceId: '',
+  provinceName: '',
+  districtId: '',
+  districtName: '',
+  wardCode: '',
+  wardName: '',
+  detailAddress: '',
+  active: true,
+}
+const emptyVoucherForm = {
+  code: '',
+  name: '',
+  discountType: '',
+  discountValue: '',
+  maxDiscountAmount: '',
+  minOrderAmount: '',
+  usageLimit: '',
+  startsAt: '',
+  endsAt: '',
+  active: true,
+  categoryIds: [],
+}
+const emptyCarrierForm = {
+  userId: '',
+  name: '',
+  phone: '',
+  provinceId: '',
+  provinceName: '',
+  districtId: '',
+  districtName: '',
+  maxActiveOrders: 10,
+  active: true,
+}
+
+function carrierToForm(carrier) {
+  return {
+    userId: carrier?.userId ?? '',
+    name: carrier?.name ?? '',
+    phone: carrier?.phone ?? '',
+    provinceId: carrier?.provinceId ?? '',
+    provinceName: carrier?.provinceName ?? '',
+    districtId: carrier?.districtId ?? '',
+    districtName: carrier?.districtName ?? '',
+    maxActiveOrders: carrier?.maxActiveOrders ?? 10,
+    active: carrier?.active !== false,
+  }
+}
+
+function formatCatalogImportMessage(result) {
+  const total = result?.totalRows ?? 0
+  const success = result?.successRows ?? 0
+  const failed = result?.failedRows ?? 0
+  const createdProducts = result?.createdProducts ?? 0
+  const createdVariants = result?.createdVariants ?? 0
+  return `Catalog imported: ${success}/${total} rows ok, ${failed} failed. Created ${createdProducts} products and ${createdVariants} variants.`
+}
 
 const fallbackProducts = [
   {
@@ -144,6 +202,102 @@ async function loadPublicCatalog() {
   }
 }
 
+async function restoreAuthSession() {
+  try {
+    return await authApi.me(false)
+  } catch {
+    await authApi.refresh()
+    return authApi.me(false)
+  }
+}
+
+function buildVoucherPayload(voucher) {
+  const isPercent = voucher.discountType === 'PERCENT'
+  return {
+    code: voucher.code.trim().toUpperCase(),
+    name: voucher.name.trim(),
+    discountType: voucher.discountType,
+    discountValue: Number(voucher.discountValue),
+    maxDiscountAmount: isPercent && voucher.maxDiscountAmount !== '' ? Number(voucher.maxDiscountAmount) : null,
+    minOrderAmount: Number(voucher.minOrderAmount),
+    usageLimit: voucher.usageLimit === '' ? null : Number(voucher.usageLimit),
+    startsAt: new Date(voucher.startsAt).toISOString(),
+    endsAt: new Date(voucher.endsAt).toISOString(),
+    active: voucher.active !== false,
+    categoryIds: voucher.categoryIds ?? voucher.categories?.map((category) => category.id) ?? [],
+  }
+}
+
+function describeVoucherDiscount(voucher) {
+  if (voucher.discountType === 'PERCENT') {
+    const cap = Number(voucher.maxDiscountAmount ?? 0) > 0 ? `, max ${formatMoney(voucher.maxDiscountAmount)}` : ''
+    return `${voucher.discountValue}%${cap}`
+  }
+  return formatMoney(voucher.discountValue)
+}
+
+function matchesAdminSearch(item, query) {
+  const text = query.trim().toLowerCase()
+  if (!text) return true
+  return [
+    item?.id,
+    item?.name,
+    item?.email,
+    item?.slug,
+    item?.sku,
+    item?.code,
+    item?.size,
+    item?.category?.name,
+    item?.brand?.name,
+  ]
+    .filter(Boolean)
+    .some((value) => String(value).toLowerCase().includes(text))
+}
+
+function matchesOrderSearch(order, query) {
+  const text = query.trim().toLowerCase()
+  if (!text) return true
+  return [
+    order?.id,
+    order?.receiverName,
+    order?.receiverPhone,
+    order?.status,
+    order?.deliveryMethod,
+    order?.paymentMethod,
+    order?.paymentStatus,
+    order?.ghnOrderCode,
+  ]
+    .filter(Boolean)
+    .some((value) => String(value).toLowerCase().includes(text))
+}
+
+function matchesOrderFilters(order, filters) {
+  if (filters.status && order.status !== filters.status) return false
+  if (filters.deliveryMethod && order.deliveryMethod !== filters.deliveryMethod) return false
+  if (filters.paymentMethod && order.paymentMethod !== filters.paymentMethod) return false
+
+  const createdAt = order.createdAt ? new Date(order.createdAt) : null
+  if (filters.dateFrom && createdAt && createdAt < new Date(`${filters.dateFrom}T00:00:00`)) return false
+  if (filters.dateTo && createdAt && createdAt > new Date(`${filters.dateTo}T23:59:59`)) return false
+
+  return matchesOrderSearch(order, filters.search ?? '')
+}
+
+function uniqueOrderValues(orders, field) {
+  return [...new Set(orders.map((order) => order?.[field]).filter(Boolean))]
+}
+
+function paginateItems(items, page, pageSize = adminPageSize) {
+  const totalPages = Math.max(Math.ceil(items.length / pageSize), 1)
+  const currentPage = Math.min(Math.max(page, 1), totalPages)
+  const start = (currentPage - 1) * pageSize
+  return {
+    currentPage,
+    pageItems: items.slice(start, start + pageSize),
+    totalPages,
+  }
+}
+
 function App() {
   const [view, setView] = useState('shop')
   const [status, setStatus] = useState('loading')
@@ -152,6 +306,7 @@ function App() {
   const [authUser, setAuthUser] = useState(null)
   const [authMode, setAuthMode] = useState('login')
   const [authForm, setAuthForm] = useState({ email: '', password: '' })
+  const [phoneOtpForm, setPhoneOtpForm] = useState({ phone: '', otp: '' })
   const [products, setProducts] = useState([])
   const [categories, setCategories] = useState([])
   const [brands, setBrands] = useState([])
@@ -191,6 +346,8 @@ function App() {
 
   const authenticated = Boolean(authEmail)
   const isAdmin = authUser?.roles?.includes('ROLE_ADMIN') ?? false
+  const isCarrier = authUser?.roles?.includes('ROLE_CARRIER') ?? false
+  const canBypassPhoneVerification = authUser?.roles?.some((role) => ['ROLE_ADMIN', 'ROLE_STAFF'].includes(role)) ?? false
 
   const filteredProducts = useMemo(() => {
     const text = query.trim().toLowerCase()
@@ -251,10 +408,11 @@ function App() {
 
     async function syncAuthSession() {
       try {
-        const user = await authApi.me()
+        const user = await restoreAuthSession()
         if (ignore || !user?.email) return
 
         setAuthUser(user)
+        setPhoneOtpForm((current) => ({ ...current, phone: current.phone || user.phone || '' }))
         setStoredAuthEmail(user.email)
         setAuthEmail(user.email)
       } catch {
@@ -275,9 +433,12 @@ function App() {
 
   useEffect(() => {
     if (view === 'admin' && !isAdmin) {
-      setView('shop')
+      queueMicrotask(() => setView('shop'))
     }
-  }, [isAdmin, view])
+    if (view === 'carrier' && !isCarrier) {
+      queueMicrotask(() => setView('shop'))
+    }
+  }, [isAdmin, isCarrier, view])
 
   const loadCatalog = useCallback(async () => {
     setStatus('loading')
@@ -448,6 +609,7 @@ function App() {
 
       const user = await authApi.me()
       setAuthUser(user)
+      setPhoneOtpForm((current) => ({ ...current, phone: current.phone || user.phone || '' }))
       setStoredAuthEmail(user.email || authForm.email)
       setAuthEmail(user.email || authForm.email)
       setAuthForm({ email: '', password: '' })
@@ -461,6 +623,30 @@ function App() {
     window.location.assign(authApi.googleLoginUrl())
   }
 
+  async function sendPhoneOtp() {
+    try {
+      await authApi.sendPhoneOtp({ phone: phoneOtpForm.phone.trim() })
+      showMessage('OTP da duoc gui ve email cua ban.')
+    } catch (error) {
+      showMessage(getErrorMessage(error))
+    }
+  }
+
+  async function verifyPhoneOtp() {
+    try {
+      await authApi.verifyPhoneOtp({
+        phone: phoneOtpForm.phone.trim(),
+        otp: phoneOtpForm.otp.trim(),
+      })
+      const user = await authApi.me()
+      setAuthUser(user)
+      setPhoneOtpForm((current) => ({ ...current, phone: user.phone || current.phone, otp: '' }))
+      showMessage('Xac thuc so dien thoai thanh cong.')
+    } catch (error) {
+      showMessage(getErrorMessage(error))
+    }
+  }
+
   async function logout() {
     try {
       await authApi.logout()
@@ -470,6 +656,7 @@ function App() {
     clearStoredAuthEmail()
     setAuthEmail('')
     setAuthUser(null)
+    setPhoneOtpForm({ phone: '', otp: '' })
     setCart(createEmptyCart())
     setAddresses([])
     setOrders([])
@@ -541,9 +728,9 @@ function App() {
     }
 
     try {
-      setCart(
-        await cartApi.addItem({ productVariantId: variant.id, storeId, quantity: 1 }),
-      )
+      const updatedCart = await cartApi.addItem({ productVariantId: variant.id, storeId, quantity: 1 })
+      setCart(updatedCart ?? createEmptyCart())
+      setCart(await cartApi.getCart())
       showMessage('Đã thêm vào giỏ hàng.')
     } catch (error) {
       showMessage(error.message)
@@ -708,10 +895,24 @@ function App() {
       return
     }
 
+    if (!canBypassPhoneVerification && !authUser?.phoneVerified) {
+      showMessage('Xac thuc so dien thoai truoc khi checkout.')
+      setView('account')
+      return
+    }
+
     const checkoutItems = cart.items?.filter((item) => item.availableForCheckout) ?? []
     if (!checkoutItems.length) {
       showMessage('Không có sản phẩm hợp lệ để checkout.')
       return
+    }
+
+    if (checkoutForm.deliveryMethod === 'PICKUP_AT_STORE') {
+      const pickupStoreIds = new Set(checkoutItems.map((item) => item.storeId).filter(Boolean))
+      if (pickupStoreIds.size !== 1) {
+        showMessage('Don pickup phai gom san pham trong cung mot cua hang.')
+        return
+      }
     }
 
     if (checkoutForm.deliveryMethod === 'SHIP_TO_HOME' && !shippingFee?.snapshotId) {
@@ -840,6 +1041,11 @@ function App() {
               Admin
             </button>
           )}
+          {isCarrier && (
+            <button className={view === 'carrier' ? 'active' : ''} type="button" onClick={() => setView('carrier')}>
+              Carrier
+            </button>
+          )}
         </nav>
         <div className="header-actions">
           <button type="button" onClick={() => setView('account')} title={authenticated ? authEmail : 'Login'}>
@@ -862,12 +1068,9 @@ function App() {
 
         <section className="hero-section">
           <div className="hero-copy">
-            <span className="eyebrow">
-              <Gem size={16} />
-              Spring backend connected
-            </span>
+            
             <h1>Jewelry Shop</h1>
-            <p>React frontend cho catalog, giỏ hàng, địa chỉ, checkout, đơn hàng và màn hình vận hành cơ bản.</p>
+            <p>Trang sức tinh tế, tỏa sáng phong cách của bạn.</p>
           </div>
           <div className="hero-media">
             <img
@@ -1141,6 +1344,50 @@ function App() {
                 </form>
               ) : (
                 <div className="form-grid">
+                  <div className="phone-verification-card">
+                    <div className="panel-heading">
+                      <h3>Phone verification</h3>
+                      <span className={authUser?.phoneVerified ? 'status-pill is-success' : 'status-pill is-pending'}>
+                        {authUser?.phoneVerified ? 'Verified' : 'Required'}
+                      </span>
+                    </div>
+                    <input
+                      disabled={authUser?.phoneVerified}
+                      value={phoneOtpForm.phone}
+                      onChange={(event) => setPhoneOtpForm((current) => ({ ...current, phone: event.target.value }))}
+                      placeholder="Phone number"
+                    />
+                    {!authUser?.phoneVerified && (
+                      <>
+                        <button
+                          className="secondary-button"
+                          disabled={!phoneOtpForm.phone.trim()}
+                          type="button"
+                          onClick={sendPhoneOtp}
+                        >
+                          Send OTP
+                        </button>
+                        <input
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={phoneOtpForm.otp}
+                          onChange={(event) => setPhoneOtpForm((current) => ({ ...current, otp: event.target.value }))}
+                          placeholder="OTP from email"
+                        />
+                        <button
+                          className="secondary-button"
+                          disabled={!phoneOtpForm.phone.trim() || phoneOtpForm.otp.trim().length !== 6}
+                          type="button"
+                          onClick={verifyPhoneOtp}
+                        >
+                          Verify phone
+                        </button>
+                      </>
+                    )}
+                    {canBypassPhoneVerification && (
+                      <p className="success-text">Admin/staff checkout bypass is enabled.</p>
+                    )}
+                  </div>
                   <button className="secondary-button" type="button" onClick={() => setView('orders')}>
                     <PackageCheck size={18} />
                     My orders
@@ -1184,13 +1431,16 @@ function App() {
             activeSubtotal={activeSubtotal}
             addresses={addresses}
             authenticated={authenticated}
+            authUser={authUser}
             calculateShipping={calculateShipping}
+            canBypassPhoneVerification={canBypassPhoneVerification}
             checkout={checkout}
             checkoutForm={checkoutForm}
             loadShippingServices={loadShippingServices}
             selectedShippingService={selectedShippingService}
             setCheckoutForm={setCheckoutForm}
             setSelectedShippingService={setSelectedShippingService}
+            setShippingFee={setShippingFee}
             setView={setView}
             shippingFee={shippingFee}
             shippingServices={shippingServices}
@@ -1201,6 +1451,10 @@ function App() {
 
         {view === 'orders' && (
           <OrdersPanel authenticated={authenticated} cancelOrder={cancelOrder} loadOrders={loadOrders} orders={orders} />
+        )}
+
+        {view === 'carrier' && isCarrier && (
+          <CarrierPanel />
         )}
 
         {view === 'wishlist' && (
@@ -1286,13 +1540,16 @@ function CheckoutPanel({
   activeSubtotal,
   addresses,
   authenticated,
+  authUser,
   calculateShipping,
+  canBypassPhoneVerification,
   checkout,
   checkoutForm,
   loadShippingServices,
   selectedShippingService,
   setCheckoutForm,
   setSelectedShippingService,
+  setShippingFee,
   setView,
   shippingFee,
   shippingServices,
@@ -1301,6 +1558,11 @@ function CheckoutPanel({
 }) {
   const shippingAmount = checkoutForm.deliveryMethod === 'SHIP_TO_HOME' ? normalizeMoney(shippingFee?.shippingFee) : 0
   const discountAmount = normalizeMoney(voucherValidation?.discountAmount)
+  const phoneVerificationRequired = authenticated && !canBypassPhoneVerification && !authUser?.phoneVerified
+  const pickupStoreIds = [...new Set(activeCart.map((item) => item.storeId).filter(Boolean))]
+  const pickupStoreReady = checkoutForm.deliveryMethod !== 'PICKUP_AT_STORE' || pickupStoreIds.length === 1
+  const pickupStoreItem = activeCart.find((item) => item.storeId === pickupStoreIds[0])
+  const pickupStoreLabel = pickupStoreItem?.storeCode ?? pickupStoreIds[0] ?? 'N/A'
 
   return (
     <section className="two-column">
@@ -1308,6 +1570,7 @@ function CheckoutPanel({
         <div className="panel-heading">
           <h2>Checkout</h2>
           {!authenticated && <span>Login required</span>}
+          {phoneVerificationRequired && <span>Phone verify required</span>}
         </div>
         <div className="checkout-steps" aria-label="Checkout steps">
           <span className="active">1. Method</span>
@@ -1322,7 +1585,11 @@ function CheckoutPanel({
               checked={checkoutForm.deliveryMethod === 'PICKUP_AT_STORE'}
               name="deliveryMethod"
               type="radio"
-              onChange={() => setCheckoutForm((current) => ({ ...current, deliveryMethod: 'PICKUP_AT_STORE' }))}
+              onChange={() => {
+                setCheckoutForm((current) => ({ ...current, deliveryMethod: 'PICKUP_AT_STORE', addressId: '' }))
+                setSelectedShippingService('')
+                setShippingFee(null)
+              }}
             />
             <Store size={18} />
             Pickup at store
@@ -1332,11 +1599,21 @@ function CheckoutPanel({
               checked={checkoutForm.deliveryMethod === 'SHIP_TO_HOME'}
               name="deliveryMethod"
               type="radio"
-              onChange={() => setCheckoutForm((current) => ({ ...current, deliveryMethod: 'SHIP_TO_HOME' }))}
+              onChange={() => {
+                setCheckoutForm((current) => ({ ...current, deliveryMethod: 'SHIP_TO_HOME' }))
+                setShippingFee(null)
+              }}
             />
             <Truck size={18} />
             Ship to home
           </label>
+          {checkoutForm.deliveryMethod === 'PICKUP_AT_STORE' && (
+            <p className={pickupStoreReady ? 'success-text' : 'danger-text'}>
+              {pickupStoreReady
+                ? `Pickup store: ${pickupStoreLabel}`
+                : 'Pickup requires all checkout items from one store.'}
+            </p>
+          )}
           {checkoutForm.deliveryMethod === 'SHIP_TO_HOME' && (
             <>
               <select
@@ -1344,6 +1621,7 @@ function CheckoutPanel({
                 onChange={(event) => {
                   setCheckoutForm((current) => ({ ...current, addressId: event.target.value }))
                   setSelectedShippingService('')
+                  setShippingFee(null)
                 }}
               >
                 <option value="">Select address</option>
@@ -1357,7 +1635,13 @@ function CheckoutPanel({
                 <Truck size={16} />
                 Load GHN services
               </button>
-              <select value={selectedShippingService} onChange={(event) => setSelectedShippingService(event.target.value)}>
+              <select
+                value={selectedShippingService}
+                onChange={(event) => {
+                  setSelectedShippingService(event.target.value)
+                  setShippingFee(null)
+                }}
+              >
                 <option value="">Use backend default service type</option>
                 {shippingServices.map((service) => (
                   <option key={service.serviceId ?? service.shortName} value={service.serviceId ?? ''}>
@@ -1395,11 +1679,24 @@ function CheckoutPanel({
               {voucherValidation.message}: -{formatMoney(voucherValidation.discountAmount)}
             </p>
           )}
+          {shippingFee && (
+            <p className="success-text">
+              {shippingFee.provider === 'INTERNAL'
+                ? 'Internal shipping: free same-province delivery.'
+                : `Shipping provider ${shippingFee.provider || 'GHN'}: ${formatMoney(shippingFee.shippingFee)}`}
+            </p>
+          )}
+          {phoneVerificationRequired && <p className="danger-text">Verify phone in Account before checkout.</p>}
           <button className="secondary-button" type="button" onClick={calculateShipping}>
             <Truck size={16} />
             Calculate shipping
           </button>
-          <button className="primary-button" type="button" onClick={checkout} disabled={!authenticated || activeCart.length === 0}>
+          <button
+            className="primary-button"
+            type="button"
+            onClick={checkout}
+            disabled={!authenticated || activeCart.length === 0 || phoneVerificationRequired || !pickupStoreReady}
+          >
             Place order
           </button>
           {!authenticated && (
@@ -1603,18 +1900,95 @@ function AddressPanel({ addressForm, addresses, authenticated, deleteAddress, sa
 }
 
 function OrdersPanel({ authenticated, cancelOrder, loadOrders, orders }) {
+  const [orderSearch, setOrderSearch] = useState('')
+  const [orderStatusFilter, setOrderStatusFilter] = useState('')
+  const [orderDeliveryFilter, setOrderDeliveryFilter] = useState('')
+  const [orderPaymentFilter, setOrderPaymentFilter] = useState('')
+  const [orderDateFrom, setOrderDateFrom] = useState('')
+  const [orderDateTo, setOrderDateTo] = useState('')
+  const [orderPage, setOrderPage] = useState(1)
+  const filteredOrders = useMemo(
+    () =>
+      orders.filter((order) =>
+        matchesOrderFilters(order, {
+          dateFrom: orderDateFrom,
+          dateTo: orderDateTo,
+          deliveryMethod: orderDeliveryFilter,
+          paymentMethod: orderPaymentFilter,
+          search: orderSearch,
+          status: orderStatusFilter,
+        }),
+      ),
+    [orderDateFrom, orderDateTo, orderDeliveryFilter, orderPaymentFilter, orderSearch, orderStatusFilter, orders],
+  )
+  const pagedOrders = useMemo(() => paginateItems(filteredOrders, orderPage), [filteredOrders, orderPage])
+  const deliveryMethods = useMemo(() => uniqueOrderValues(orders, 'deliveryMethod'), [orders])
+  const paymentMethods = useMemo(() => uniqueOrderValues(orders, 'paymentMethod'), [orders])
+
   return (
     <section className="panel wide-panel">
       <div className="panel-heading">
         <h2>My orders</h2>
-        <button className="secondary-button" type="button" onClick={loadOrders} disabled={!authenticated}>
-          <RefreshCw size={16} />
-          Reload
-        </button>
+        <div className="inline-actions">
+          <input
+            className="admin-search-input"
+            value={orderSearch}
+            onChange={(event) => {
+              setOrderSearch(event.target.value)
+              setOrderPage(1)
+            }}
+            placeholder="Search orders by id, receiver, phone"
+          />
+          <select
+            value={orderStatusFilter}
+            onChange={(event) => {
+              setOrderStatusFilter(event.target.value)
+              setOrderPage(1)
+            }}
+          >
+            <option value="">All statuses</option>
+            {orderStatuses.map((status) => (
+              <option key={status} value={status}>{status}</option>
+            ))}
+          </select>
+          <button className="secondary-button" type="button" onClick={loadOrders} disabled={!authenticated}>
+            <RefreshCw size={16} />
+            Reload
+          </button>
+        </div>
       </div>
       {!authenticated && <p className="empty-state">Đăng nhập để xem đơn hàng.</p>}
+      <div className="order-filter-grid">
+        <select value={orderDeliveryFilter} onChange={(event) => {
+          setOrderDeliveryFilter(event.target.value)
+          setOrderPage(1)
+        }}>
+          <option value="">All delivery methods</option>
+          {deliveryMethods.map((method) => (
+            <option key={method} value={method}>{method}</option>
+          ))}
+        </select>
+        <select value={orderPaymentFilter} onChange={(event) => {
+          setOrderPaymentFilter(event.target.value)
+          setOrderPage(1)
+        }}>
+          <option value="">All payment methods</option>
+          {paymentMethods.map((method) => (
+            <option key={method} value={method}>{method}</option>
+          ))}
+        </select>
+        <input type="date" value={orderDateFrom} onChange={(event) => {
+          setOrderDateFrom(event.target.value)
+          setOrderPage(1)
+        }} aria-label="Order date from" />
+        <input type="date" value={orderDateTo} onChange={(event) => {
+          setOrderDateTo(event.target.value)
+          setOrderPage(1)
+        }} aria-label="Order date to" />
+      </div>
       <div className="table-list">
-        {orders.map((order) => (
+        {filteredOrders.length === 0 && authenticated && <p className="empty-state">No orders matched this filter.</p>}
+        {pagedOrders.pageItems.map((order) => (
           <article className="order-card" key={order.id}>
             <div>
               <h3>{order.id}</h3>
@@ -1635,6 +2009,12 @@ function OrdersPanel({ authenticated, cancelOrder, loadOrders, orders }) {
           </article>
         ))}
       </div>
+      <PaginationControls
+        currentPage={pagedOrders.currentPage}
+        label={`${filteredOrders.length} orders`}
+        setPage={setOrderPage}
+        totalPages={pagedOrders.totalPages}
+      />
     </section>
   )
 }
@@ -1677,6 +2057,240 @@ function WishlistPanel({ addToCart, authenticated, toggleWishlist, wishlist }) {
   )
 }
 
+function CarrierPanel() {
+  const [profile, setProfile] = useState(null)
+  const [profileForm, setProfileForm] = useState(emptyCarrierForm)
+  const [carrierProvinces, setCarrierProvinces] = useState([])
+  const [carrierDistricts, setCarrierDistricts] = useState([])
+  const [shipments, setShipments] = useState([])
+  const [shipmentStatusFilter, setShipmentStatusFilter] = useState('')
+  const [status, setStatus] = useState('')
+  const filteredShipments = useMemo(
+    () => shipments.filter((shipment) => !shipmentStatusFilter || shipment.shippingStatus === shipmentStatusFilter),
+    [shipmentStatusFilter, shipments],
+  )
+  const carrierShipmentStatuses = useMemo(() => uniqueOrderValues(shipments, 'shippingStatus'), [shipments])
+
+  const loadProfile = useCallback(async () => {
+    const data = await carrierApi.getProfile()
+    setProfile(data)
+    setProfileForm(carrierToForm(data))
+  }, [])
+
+  const loadShipments = useCallback(async () => {
+    try {
+      const [profileResult, shipmentResult] = await Promise.allSettled([
+        loadProfile(),
+        carrierApi.getMyShipments(),
+      ])
+      if (shipmentResult.status === 'fulfilled') {
+        setShipments(shipmentResult.value)
+      } else {
+        setShipments([])
+      }
+      if (profileResult.status === 'rejected' || shipmentResult.status === 'rejected') {
+        throw profileResult.reason ?? shipmentResult.reason
+      }
+      setStatus('')
+    } catch (error) {
+      setShipments([])
+      setStatus(getErrorMessage(error))
+    }
+  }, [loadProfile])
+
+  async function saveProfile(event) {
+    event.preventDefault()
+    try {
+      const updated = await carrierApi.updateProfile({
+        ...profileForm,
+        userId: profile?.userId ?? null,
+        provinceId: profileForm.provinceId === '' ? null : Number(profileForm.provinceId),
+        districtId: profileForm.districtId === '' ? null : Number(profileForm.districtId),
+        maxActiveOrders: Number(profileForm.maxActiveOrders),
+      })
+      setProfile(updated)
+      setProfileForm(carrierToForm(updated))
+      setStatus('Carrier profile updated.')
+    } catch (error) {
+      setStatus(getErrorMessage(error))
+    }
+  }
+
+  async function updateShipmentAction(action, successMessage) {
+    try {
+      await action()
+      await loadShipments()
+      setStatus(successMessage)
+    } catch (error) {
+      setStatus(getErrorMessage(error))
+    }
+  }
+
+  useEffect(() => {
+    queueMicrotask(loadShipments)
+  }, [loadShipments])
+
+  useEffect(() => {
+    let ignore = false
+    async function loadCarrierProvinces() {
+      try {
+        const data = await ghnApi.getProvinces()
+        if (!ignore) setCarrierProvinces(Array.isArray(data) ? data : [])
+      } catch {
+        if (!ignore) setCarrierProvinces(fallbackGhnProvinces)
+      }
+    }
+    queueMicrotask(loadCarrierProvinces)
+    return () => {
+      ignore = true
+    }
+  }, [])
+
+  useEffect(() => {
+    let ignore = false
+    async function loadCarrierDistricts() {
+      if (!profileForm.provinceId) {
+        setCarrierDistricts([])
+        return
+      }
+      try {
+        const data = await ghnApi.getDistricts(profileForm.provinceId)
+        if (!ignore) setCarrierDistricts(Array.isArray(data) ? data : [])
+      } catch {
+        if (!ignore) setCarrierDistricts(fallbackGhnDistricts)
+      }
+    }
+    queueMicrotask(loadCarrierDistricts)
+    return () => {
+      ignore = true
+    }
+  }, [profileForm.provinceId])
+
+  return (
+    <section className="two-column">
+      <div className="panel">
+        <div className="panel-heading">
+          <h2>Carrier profile</h2>
+          <span>{profile?.active === false ? 'Inactive' : 'Active'}</span>
+        </div>
+        {status && <p className={status.includes('updated') ? 'success-text' : 'danger-text'}>{status}</p>}
+        <form className="form-grid" onSubmit={saveProfile}>
+          <input value={profileForm.name} onChange={(event) => setProfileForm((current) => ({ ...current, name: event.target.value }))} placeholder="Carrier display name" required />
+          <input value={profileForm.phone} onChange={(event) => setProfileForm((current) => ({ ...current, phone: event.target.value }))} placeholder="Carrier phone" required />
+          <select
+            value={profileForm.provinceId}
+            onChange={(event) => {
+              const province = carrierProvinces.find((item) => String(item.ProvinceID) === event.target.value)
+              setProfileForm((current) => ({
+                ...current,
+                provinceId: event.target.value,
+                provinceName: province?.ProvinceName ?? '',
+                districtId: '',
+                districtName: '',
+              }))
+            }}
+          >
+            <option value="">Carrier province</option>
+            {carrierProvinces.map((item) => (
+              <option key={item.ProvinceID} value={item.ProvinceID}>{item.ProvinceName}</option>
+            ))}
+          </select>
+          <select
+            value={profileForm.districtId}
+            onChange={(event) => {
+              const district = carrierDistricts.find((item) => String(item.DistrictID) === event.target.value)
+              setProfileForm((current) => ({
+                ...current,
+                districtId: event.target.value,
+                districtName: district?.DistrictName ?? '',
+              }))
+            }}
+          >
+            <option value="">Carrier district</option>
+            {carrierDistricts.map((item) => (
+              <option key={item.DistrictID} value={item.DistrictID}>{item.DistrictName}</option>
+            ))}
+          </select>
+          <input type="number" min="1" value={profileForm.maxActiveOrders} onChange={(event) => setProfileForm((current) => ({ ...current, maxActiveOrders: event.target.value }))} placeholder="Max active orders" required />
+          <button className="secondary-button" type="submit">Save profile</button>
+        </form>
+      </div>
+      <div className="panel">
+        <div className="panel-heading">
+          <h2>Carrier shipments</h2>
+          <div className="inline-actions">
+            <select value={shipmentStatusFilter} onChange={(event) => setShipmentStatusFilter(event.target.value)}>
+              <option value="">All statuses</option>
+              {carrierShipmentStatuses.map((item) => (
+                <option key={item} value={item}>{item}</option>
+              ))}
+            </select>
+            <button className="secondary-button" type="button" onClick={loadShipments}>
+              <RefreshCw size={16} />
+              Reload
+            </button>
+          </div>
+        </div>
+        <div className="table-list">
+          {filteredShipments.length === 0 && <p className="empty-state">No shipments matched this filter.</p>}
+          {filteredShipments.map((shipment) => (
+            <article className="order-card carrier-shipment-card" key={shipment.assignmentId}>
+              <div>
+                <h3>{shipment.orderId}</h3>
+                <p>{shipment.receiverName || 'N/A'} - {shipment.receiverPhone || 'N/A'}</p>
+                <p>{shipment.shippingAddress || 'No shipping address'}</p>
+                {shipment.orderNote && <p>Note: {shipment.orderNote}</p>}
+              </div>
+              <div>
+                <span className="status-pill is-active">{shipment.shippingStatus}</span>
+                <p>{shipment.assignmentStatus} - {shipment.provider}</p>
+              </div>
+              <div>
+                <strong>{formatMoney(shipment.totalAmount)}</strong>
+                <p>{shipment.paymentMethod || 'N/A'} / {shipment.paymentStatus || 'N/A'}</p>
+                <p className={shipment.codRequired ? 'danger-text' : 'success-text'}>
+                  {shipment.codRequired ? `Collect ${formatMoney(shipment.collectAmount)}` : 'No cash collection'}
+                </p>
+              </div>
+              <div>
+                <p>Ship fee {formatMoney(shipment.shipmentShippingFee ?? shipment.orderShippingFee)}</p>
+                <p>{new Date(shipment.orderCreatedAt).toLocaleString('vi-VN')}</p>
+                {shipment.shippingStatus === 'READY_FOR_PICKUP' && (
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => updateShipmentAction(() => carrierApi.markPickedUp(shipment.assignmentId), 'Shipment is now shipping.')}
+                  >
+                    Picked up
+                  </button>
+                )}
+                {shipment.shippingStatus === 'SHIPPING' && (
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => updateShipmentAction(() => carrierApi.markDelivered(shipment.assignmentId), 'Shipment delivered.')}
+                  >
+                    Delivered
+                  </button>
+                )}
+                {shipment.shippingStatus === 'DELIVERED' && shipment.assignmentStatus !== 'COMPLETED' && (
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => updateShipmentAction(() => carrierApi.markCompleted(shipment.assignmentId), 'Shipment completed.')}
+                  >
+                    Completed
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+  )
+}
+
 function AdminPanel({
   adminOrders,
   adminStatus,
@@ -1690,45 +2304,36 @@ function AdminPanel({
   updateAdminOrder,
 }) {
   const [adminMessage, setAdminMessage] = useState('')
+  const [catalogImporting, setCatalogImporting] = useState(false)
   const [dashboard, setDashboard] = useState(null)
   const [users, setUsers] = useState([])
   const [userStatusFilter, setUserStatusFilter] = useState('')
+  const [userSearch, setUserSearch] = useState('')
+  const [userPage, setUserPage] = useState(1)
   const [storeProvinces, setStoreProvinces] = useState([])
   const [storeDistricts, setStoreDistricts] = useState([])
   const [storeWards, setStoreWards] = useState([])
+  const [carrierDistricts, setCarrierDistricts] = useState([])
   const [inventoryBrandFilter, setInventoryBrandFilter] = useState('all')
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState('all')
   const [inventoryProductId, setInventoryProductId] = useState('')
   const [variantInventory, setVariantInventory] = useState([])
   const [brandForm, setBrandForm] = useState({ name: '', slug: '', description: '', active: true })
   const [categoryForm, setCategoryForm] = useState({ name: '', slug: '', description: '', active: true })
-  const [storeForm, setStoreForm] = useState({
-    code: '',
-    name: '',
-    phone: '',
-    provinceId: 202,
-    provinceName: '',
-    districtId: 0,
-    districtName: '',
-    wardCode: '',
-    wardName: '',
-    detailAddress: '',
-    active: true,
-  })
+  const [storeForm, setStoreForm] = useState(emptyStoreForm)
   const [inventoryForm, setInventoryForm] = useState({ productVariantId: '', storeId: '', quantity: 1, note: '' })
-  const [voucherForm, setVoucherForm] = useState({
-    code: '',
-    name: '',
-    discountType: 'PERCENT',
-    discountValue: 10,
-    maxDiscountAmount: 100000,
-    minOrderAmount: 0,
-    usageLimit: 100,
-    startsAt: defaultVoucherStartsAt,
-    endsAt: defaultVoucherEndsAt,
-    active: true,
-    categoryIds: [],
-  })
+  const [voucherForm, setVoucherForm] = useState(emptyVoucherForm)
+  const [vouchers, setVouchers] = useState([])
+  const [carrierForm, setCarrierForm] = useState(emptyCarrierForm)
+  const [carriers, setCarriers] = useState([])
+  const [selectedCarrierId, setSelectedCarrierId] = useState('')
+  const [adminOrderSearch, setAdminOrderSearch] = useState('')
+  const [adminOrderDeliveryFilter, setAdminOrderDeliveryFilter] = useState('')
+  const [adminOrderPaymentFilter, setAdminOrderPaymentFilter] = useState('')
+  const [adminOrderDateFrom, setAdminOrderDateFrom] = useState('')
+  const [adminOrderDateTo, setAdminOrderDateTo] = useState('')
+  const [adminOrderPage, setAdminOrderPage] = useState(1)
+  const catalogImportInputRef = useRef(null)
   const userStatuses = ['ACTIVE', 'INACTIVE', 'TEMP_LOCKED', 'BANNED']
   const catalogBars = [
     { label: 'Products', total: dashboard?.totalProducts, active: dashboard?.activeProducts },
@@ -1750,6 +2355,26 @@ function AdminPanel({
   const inventoryVariant = inventoryProduct?.variants?.find((variant) => variant.id === inventoryForm.productVariantId)
   const selectedStoreStock = variantInventory.find((item) => item.storeId === inventoryForm.storeId)
   const totalVariantStock = variantInventory.reduce((sum, item) => sum + Number(item.quantityAvailable ?? 0), 0)
+  const filteredUsers = useMemo(() => users.filter((user) => matchesAdminSearch(user, userSearch)), [userSearch, users])
+  const pagedUsers = useMemo(() => paginateItems(filteredUsers, userPage), [filteredUsers, userPage])
+  const filteredAdminOrders = useMemo(
+    () =>
+      adminOrders.filter((order) =>
+        matchesOrderFilters(order, {
+          dateFrom: adminOrderDateFrom,
+          dateTo: adminOrderDateTo,
+          deliveryMethod: adminOrderDeliveryFilter,
+          paymentMethod: adminOrderPaymentFilter,
+          search: adminOrderSearch,
+          status: adminStatus,
+        }),
+      ),
+    [adminOrderDateFrom, adminOrderDateTo, adminOrderDeliveryFilter, adminOrderPaymentFilter, adminOrderSearch, adminOrders, adminStatus],
+  )
+  const pagedAdminOrders = useMemo(() => paginateItems(filteredAdminOrders, adminOrderPage), [adminOrderPage, filteredAdminOrders])
+  const adminDeliveryMethods = useMemo(() => uniqueOrderValues(adminOrders, 'deliveryMethod'), [adminOrders])
+  const adminPaymentMethods = useMemo(() => uniqueOrderValues(adminOrders, 'paymentMethod'), [adminOrders])
+  const carrierUsers = useMemo(() => users.filter((user) => user.roles?.includes('ROLE_CARRIER')), [users])
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -1768,11 +2393,33 @@ function AdminPanel({
     }
   }, [userStatusFilter])
 
+  const loadVouchers = useCallback(async () => {
+    try {
+      setVouchers(await voucherApi.getVouchers(true))
+    } catch (error) {
+      setVouchers([])
+      setAdminMessage(getErrorMessage(error))
+    }
+  }, [])
+
+  const loadCarriers = useCallback(async () => {
+    try {
+      setCarriers(await adminApi.getCarriers())
+    } catch (error) {
+      setCarriers([])
+      setAdminMessage(getErrorMessage(error))
+    }
+  }, [])
+
   useEffect(() => {
-    loadDashboard()
-    loadUsers()
-    loadAdminOrders()
-  }, [loadAdminOrders, loadDashboard, loadUsers])
+    queueMicrotask(() => {
+      loadDashboard()
+      loadUsers()
+      loadVouchers()
+      loadCarriers()
+      loadAdminOrders()
+    })
+  }, [loadAdminOrders, loadCarriers, loadDashboard, loadUsers, loadVouchers])
 
   useEffect(() => {
     let ignore = false
@@ -1832,6 +2479,26 @@ function AdminPanel({
 
   useEffect(() => {
     let ignore = false
+    async function loadCarrierDistricts() {
+      if (!carrierForm.provinceId) {
+        setCarrierDistricts([])
+        return
+      }
+      try {
+        const data = await ghnApi.getDistricts(carrierForm.provinceId)
+        if (!ignore) setCarrierDistricts(Array.isArray(data) ? data : [])
+      } catch {
+        if (!ignore) setCarrierDistricts(fallbackGhnDistricts)
+      }
+    }
+    queueMicrotask(loadCarrierDistricts)
+    return () => {
+      ignore = true
+    }
+  }, [carrierForm.provinceId])
+
+  useEffect(() => {
+    let ignore = false
     async function loadVariantStock() {
       if (!inventoryForm.productVariantId) {
         setVariantInventory([])
@@ -1854,9 +2521,87 @@ function AdminPanel({
     try {
       await action()
       setAdminMessage(successMessage)
-      await Promise.allSettled([loadDashboard(), loadUsers(), reloadCatalog()])
+      await Promise.allSettled([loadCarriers(), loadDashboard(), loadUsers(), loadVouchers(), reloadCatalog()])
     } catch (error) {
       setAdminMessage(getErrorMessage(error))
+    }
+  }
+
+  function updateVoucherType(discountType) {
+    setVoucherForm((current) => ({
+      ...current,
+      discountType,
+      discountValue: '',
+      maxDiscountAmount: '',
+    }))
+  }
+
+  function createVoucher() {
+    return voucherApi.create(buildVoucherPayload(voucherForm))
+  }
+
+  function toggleVoucherActive(voucher) {
+    return voucherApi.update(voucher.id, buildVoucherPayload({
+      ...voucher,
+      active: voucher.active === false,
+    }))
+  }
+
+  function buildStorePayload() {
+    const province = storeProvinces.find((item) => String(item.ProvinceID) === String(storeForm.provinceId))
+    const district = storeDistricts.find((item) => String(item.DistrictID) === String(storeForm.districtId))
+    const ward = storeWards.find((item) => item.WardCode === storeForm.wardCode)
+
+    return {
+      code: storeForm.code.trim(),
+      name: storeForm.name.trim(),
+      phone: storeForm.phone.trim(),
+      active: storeForm.active,
+      address: {
+        provinceId: Number(storeForm.provinceId),
+        provinceName: storeForm.provinceName || province?.ProvinceName || '',
+        districtId: Number(storeForm.districtId),
+        districtName: storeForm.districtName || district?.DistrictName || '',
+        wardCode: storeForm.wardCode,
+        wardName: storeForm.wardName || ward?.WardName || '',
+        detailAddress: storeForm.detailAddress.trim(),
+      },
+    }
+  }
+
+  function buildCarrierPayload() {
+    return {
+      userId: carrierForm.userId || null,
+      name: carrierForm.name.trim(),
+      phone: carrierForm.phone.trim(),
+      provinceId: carrierForm.provinceId === '' ? null : Number(carrierForm.provinceId),
+      provinceName: carrierForm.provinceName.trim(),
+      districtId: carrierForm.districtId === '' ? null : Number(carrierForm.districtId),
+      districtName: carrierForm.districtName.trim(),
+      maxActiveOrders: Number(carrierForm.maxActiveOrders),
+      active: carrierForm.active,
+    }
+  }
+
+  function selectCarrier(carrier) {
+    setSelectedCarrierId(carrier?.id ?? '')
+    setCarrierForm(carrier ? carrierToForm(carrier) : emptyCarrierForm)
+  }
+
+  async function handleCatalogImport(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    setCatalogImporting(true)
+    try {
+      const result = await catalogApi.importCatalog(file)
+      setAdminMessage(formatCatalogImportMessage(result))
+      await Promise.allSettled([loadDashboard(), reloadCatalog()])
+    } catch (error) {
+      setAdminMessage(getErrorMessage(error))
+    } finally {
+      setCatalogImporting(false)
     }
   }
 
@@ -1865,7 +2610,22 @@ function AdminPanel({
       <div className="panel-heading">
         <h2>Admin orders</h2>
         <div className="inline-actions">
-          <select value={adminStatus} onChange={(event) => setAdminStatus(event.target.value)}>
+          <input
+            className="admin-search-input"
+            value={adminOrderSearch}
+            onChange={(event) => {
+              setAdminOrderSearch(event.target.value)
+              setAdminOrderPage(1)
+            }}
+            placeholder="Search orders by id, receiver, phone"
+          />
+          <select
+            value={adminStatus}
+            onChange={(event) => {
+              setAdminStatus(event.target.value)
+              setAdminOrderPage(1)
+            }}
+          >
             <option value="">All statuses</option>
             {orderStatuses.map((status) => (
               <option key={status} value={status}>
@@ -1932,7 +2692,22 @@ function AdminPanel({
           <div className="panel-heading">
             <h3>User management</h3>
             <div className="inline-actions">
-              <select value={userStatusFilter} onChange={(event) => setUserStatusFilter(event.target.value)}>
+              <input
+                className="admin-search-input"
+                value={userSearch}
+                onChange={(event) => {
+                  setUserSearch(event.target.value)
+                  setUserPage(1)
+                }}
+                placeholder="Search user by name, email, or id"
+              />
+              <select
+                value={userStatusFilter}
+                onChange={(event) => {
+                  setUserStatusFilter(event.target.value)
+                  setUserPage(1)
+                }}
+              >
                 <option value="">All users</option>
                 {userStatuses.map((status) => (
                   <option key={status} value={status}>{status}</option>
@@ -1948,11 +2723,12 @@ function AdminPanel({
             <div className="admin-table-head user-table-grid">
               <span>User</span><span>Status</span><span>Roles</span><span>Actions</span>
             </div>
-            {users.length === 0 && <p className="empty-state">No users returned for this filter.</p>}
-            {users.map((user) => {
+            {filteredUsers.length === 0 && <p className="empty-state">No users matched this filter.</p>}
+            {pagedUsers.pageItems.map((user) => {
               const roles = user.roles ?? []
               const isAdminUser = roles.includes('ROLE_ADMIN')
               const isStaffUser = roles.includes('ROLE_STAFF')
+              const isCarrierUser = roles.includes('ROLE_CARRIER')
               return (
                 <article className="admin-table-row user-table-grid" key={user.id}>
                   <div>
@@ -1979,24 +2755,44 @@ function AdminPanel({
                     {isAdminUser ? (
                       <span className="role-lock">Admin locked</span>
                     ) : (
-                      <button
-                        className={isStaffUser ? 'danger-button role-action' : 'secondary-button role-action'}
-                        type="button"
-                        onClick={() =>
-                          runAdminAction(
-                            () => adminApi.updateUserRole(user.id, 'ROLE_STAFF', !isStaffUser),
-                            isStaffUser ? 'Removed STAFF role.' : 'Added STAFF role.',
-                          )
-                        }
-                      >
-                        {isStaffUser ? 'Remove STAFF' : 'Add STAFF'}
-                      </button>
+                      <>
+                        <button
+                          className={isStaffUser ? 'danger-button role-action' : 'secondary-button role-action'}
+                          type="button"
+                          onClick={() =>
+                            runAdminAction(
+                              () => adminApi.updateUserRole(user.id, 'ROLE_STAFF', !isStaffUser),
+                              isStaffUser ? 'Removed STAFF role.' : 'Added STAFF role.',
+                            )
+                          }
+                        >
+                          {isStaffUser ? 'Remove STAFF' : 'Add STAFF'}
+                        </button>
+                        <button
+                          className={isCarrierUser ? 'danger-button role-action' : 'secondary-button role-action'}
+                          type="button"
+                          onClick={() =>
+                            runAdminAction(
+                              () => adminApi.updateUserRole(user.id, 'ROLE_CARRIER', !isCarrierUser),
+                              isCarrierUser ? 'Removed CARRIER role.' : 'Added CARRIER role.',
+                            )
+                          }
+                        >
+                          {isCarrierUser ? 'Remove CARRIER' : 'Add CARRIER'}
+                        </button>
+                      </>
                     )}
                   </div>
                 </article>
               )
             })}
           </div>
+          <PaginationControls
+            currentPage={pagedUsers.currentPage}
+            label={`${filteredUsers.length} users`}
+            setPage={setUserPage}
+            totalPages={pagedUsers.totalPages}
+          />
           <button
             className="danger-button"
             type="button"
@@ -2011,13 +2807,154 @@ function AdminPanel({
           </button>
         </section>
 
+        <section className="admin-panel-block carrier-admin-panel">
+          <div className="panel-heading">
+            <h3>Carrier management</h3>
+            <button className="secondary-button" type="button" onClick={loadCarriers}>
+              <RefreshCw size={16} />
+              Load
+            </button>
+          </div>
+          <form
+            className="form-grid"
+            onSubmit={(event) => {
+              event.preventDefault()
+              runAdminAction(
+                async () => {
+                  if (selectedCarrierId) {
+                    await adminApi.updateCarrier(selectedCarrierId, buildCarrierPayload())
+                  } else {
+                    await adminApi.createCarrier(buildCarrierPayload())
+                  }
+                  selectCarrier(null)
+                },
+                selectedCarrierId ? 'Carrier updated.' : 'Carrier created.',
+              )
+            }}
+          >
+            <select
+              value={selectedCarrierId}
+              onChange={(event) => {
+                const carrier = carriers.find((item) => item.id === event.target.value)
+                selectCarrier(carrier)
+              }}
+            >
+              <option value="">New carrier profile</option>
+              {carriers.map((carrier) => (
+                <option key={carrier.id} value={carrier.id}>
+                  {carrier.name} - {carrier.phone}
+                </option>
+              ))}
+            </select>
+            <select value={carrierForm.userId} onChange={(event) => setCarrierForm((current) => ({ ...current, userId: event.target.value }))}>
+              <option value="">No linked user</option>
+              {carrierUsers.map((user) => (
+                <option key={user.id} value={user.id}>
+                  {user.email} - {user.name || user.id}
+                </option>
+              ))}
+            </select>
+            <input value={carrierForm.name} onChange={(event) => setCarrierForm((current) => ({ ...current, name: event.target.value }))} placeholder="Carrier display name" required />
+            <input value={carrierForm.phone} onChange={(event) => setCarrierForm((current) => ({ ...current, phone: event.target.value }))} placeholder="Carrier phone" required />
+            <select
+              value={carrierForm.provinceId}
+              onChange={(event) => {
+                const province = storeProvinces.find((item) => String(item.ProvinceID) === event.target.value)
+                setCarrierForm((current) => ({
+                  ...current,
+                  provinceId: event.target.value,
+                  provinceName: province?.ProvinceName ?? '',
+                  districtId: '',
+                  districtName: '',
+                }))
+              }}
+            >
+              <option value="">Carrier province</option>
+              {storeProvinces.map((item) => (
+                <option key={item.ProvinceID} value={item.ProvinceID}>{item.ProvinceName}</option>
+              ))}
+            </select>
+            <select
+              value={carrierForm.districtId}
+              onChange={(event) => {
+                const district = carrierDistricts.find((item) => String(item.DistrictID) === event.target.value)
+                setCarrierForm((current) => ({
+                  ...current,
+                  districtId: event.target.value,
+                  districtName: district?.DistrictName ?? '',
+                }))
+              }}
+            >
+              <option value="">Carrier district</option>
+              {carrierDistricts.map((item) => (
+                <option key={item.DistrictID} value={item.DistrictID}>{item.DistrictName}</option>
+              ))}
+            </select>
+            <input type="number" min="1" value={carrierForm.maxActiveOrders} onChange={(event) => setCarrierForm((current) => ({ ...current, maxActiveOrders: event.target.value }))} placeholder="Max active orders" required />
+            <label className="choice-row">
+              <input type="checkbox" checked={carrierForm.active} onChange={(event) => setCarrierForm((current) => ({ ...current, active: event.target.checked }))} />
+              <ToggleRight size={18} />
+              Active carrier
+            </label>
+            <div className="inline-actions">
+              <button className="secondary-button" type="submit">{selectedCarrierId ? 'Update carrier' : 'Create carrier'}</button>
+              <button className="secondary-button" type="button" onClick={() => selectCarrier(null)}>Clear</button>
+            </div>
+          </form>
+          <div className="voucher-list">
+            {carriers.length === 0 && <p className="empty-state">No carriers loaded.</p>}
+            {carriers.map((carrier) => (
+              <article className="voucher-row carrier-row" key={carrier.id}>
+                <div>
+                  <strong>{carrier.name}</strong>
+                  <p>{carrier.phone}</p>
+                </div>
+                <span>{carrier.userEmail || 'No linked user'}</span>
+                <span>{carrier.provinceName || carrier.provinceId || 'Any province'}</span>
+                <span>{carrier.currentAssignedOrders}/{carrier.maxActiveOrders} active</span>
+                <div className="inline-actions">
+                  <button className="secondary-button" type="button" onClick={() => selectCarrier(carrier)}>
+                    Edit
+                  </button>
+                  <button
+                    className={carrier.active ? 'toggle-button active' : 'toggle-button'}
+                    type="button"
+                    onClick={() => runAdminAction(() => adminApi.setCarrierActive(carrier.id, !carrier.active), 'Carrier status updated.')}
+                  >
+                    {carrier.active ? <ToggleRight size={24} /> : <ToggleLeft size={24} />}
+                    {carrier.active ? 'Active' : 'Inactive'}
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+
         <section className="admin-panel-block">
           <div className="panel-heading">
             <h3>Catalog visibility</h3>
-            <button className="secondary-button" type="button" onClick={reloadCatalog}>
-              <RefreshCw size={16} />
-              Reload
-            </button>
+            <div className="inline-actions">
+              <input
+                ref={catalogImportInputRef}
+                className="hidden-file-input"
+                type="file"
+                accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                onChange={handleCatalogImport}
+              />
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={catalogImporting}
+                onClick={() => catalogImportInputRef.current?.click()}
+              >
+                <Upload size={16} />
+                {catalogImporting ? 'Importing' : 'Import Excel'}
+              </button>
+              <button className="secondary-button" type="button" onClick={reloadCatalog}>
+                <RefreshCw size={16} />
+                Reload
+              </button>
+            </div>
           </div>
           <div className="catalog-admin-columns">
             <ActiveList title="Products" items={products} onToggle={(item) => runAdminAction(() => adminApi.setProductActive(item.id, item.active === false), 'Product visibility updated.')} />
@@ -2059,22 +2996,10 @@ function AdminPanel({
           onSubmit={(event) => {
             event.preventDefault()
             runAdminAction(
-              () =>
-                adminApi.createStore({
-                  code: storeForm.code,
-                  name: storeForm.name,
-                  phone: storeForm.phone,
-                  active: storeForm.active,
-                  address: {
-                    provinceId: Number(storeForm.provinceId),
-                    provinceName: storeForm.provinceName,
-                    districtId: Number(storeForm.districtId),
-                    districtName: storeForm.districtName,
-                    wardCode: storeForm.wardCode,
-                    wardName: storeForm.wardName,
-                    detailAddress: storeForm.detailAddress,
-                  },
-                }),
+              async () => {
+                await adminApi.createStore(buildStorePayload())
+                setStoreForm(emptyStoreForm)
+              },
               'Store created.',
             )
           }}
@@ -2216,38 +3141,117 @@ function AdminPanel({
           onSubmit={(event) => {
             event.preventDefault()
             runAdminAction(
-              () =>
-                voucherApi.create({
-                  ...voucherForm,
-                  discountValue: Number(voucherForm.discountValue),
-                  maxDiscountAmount: Number(voucherForm.maxDiscountAmount),
-                  minOrderAmount: Number(voucherForm.minOrderAmount),
-                  usageLimit: Number(voucherForm.usageLimit),
-                  startsAt: new Date(voucherForm.startsAt).toISOString(),
-                  endsAt: new Date(voucherForm.endsAt).toISOString(),
-                }),
+              async () => {
+                await createVoucher()
+                setVoucherForm(emptyVoucherForm)
+              },
               'Voucher created.',
             )
           }}
         >
           <h3>Voucher</h3>
-          <input value={voucherForm.code} onChange={(event) => setVoucherForm((current) => ({ ...current, code: event.target.value.toUpperCase() }))} placeholder="Code" required />
-          <input value={voucherForm.name} onChange={(event) => setVoucherForm((current) => ({ ...current, name: event.target.value }))} placeholder="Name" required />
-          <select value={voucherForm.discountType} onChange={(event) => setVoucherForm((current) => ({ ...current, discountType: event.target.value }))}>
-            <option value="PERCENT">PERCENT</option>
-            <option value="FIXED_AMOUNT">FIXED_AMOUNT</option>
+          <input value={voucherForm.code} onChange={(event) => setVoucherForm((current) => ({ ...current, code: event.target.value.toUpperCase() }))} placeholder="Voucher code customers enter" required />
+          <input value={voucherForm.name} onChange={(event) => setVoucherForm((current) => ({ ...current, name: event.target.value }))} placeholder="Voucher display/internal name" required />
+          <select value={voucherForm.discountType} onChange={(event) => updateVoucherType(event.target.value)} required>
+            <option value="" disabled>Discount type</option>
+            <option value="PERCENT">Percent discount</option>
+            <option value="FIXED_AMOUNT">Fixed amount discount</option>
           </select>
-          <input type="number" value={voucherForm.discountValue} onChange={(event) => setVoucherForm((current) => ({ ...current, discountValue: event.target.value }))} placeholder="Discount value" required />
-          <input type="number" value={voucherForm.maxDiscountAmount} onChange={(event) => setVoucherForm((current) => ({ ...current, maxDiscountAmount: event.target.value }))} placeholder="Max discount" />
-          <input type="number" value={voucherForm.minOrderAmount} onChange={(event) => setVoucherForm((current) => ({ ...current, minOrderAmount: event.target.value }))} placeholder="Min order" required />
+          <input
+            type="number"
+            value={voucherForm.discountValue}
+            onChange={(event) => setVoucherForm((current) => ({ ...current, discountValue: event.target.value }))}
+            placeholder={voucherForm.discountType === 'PERCENT' ? 'Percent value, e.g. 10 means 10%' : 'Fixed amount, e.g. 100000 VND'}
+            min={voucherForm.discountType === 'PERCENT' ? '0.01' : '1'}
+            max={voucherForm.discountType === 'PERCENT' ? '100' : undefined}
+            step={voucherForm.discountType === 'PERCENT' ? '0.01' : '1000'}
+            disabled={!voucherForm.discountType}
+            required
+          />
+          <input
+            type="number"
+            value={voucherForm.maxDiscountAmount}
+            onChange={(event) => setVoucherForm((current) => ({ ...current, maxDiscountAmount: event.target.value }))}
+            placeholder={voucherForm.discountType === 'PERCENT' ? 'Maximum amount discounted for percent type' : 'Only used for percent discount'}
+            min="0"
+            step="1000"
+            disabled={voucherForm.discountType !== 'PERCENT'}
+          />
+          <input type="number" value={voucherForm.minOrderAmount} onChange={(event) => setVoucherForm((current) => ({ ...current, minOrderAmount: event.target.value }))} placeholder="Minimum order amount required" min="0" step="1000" required />
+          <input type="number" value={voucherForm.usageLimit} onChange={(event) => setVoucherForm((current) => ({ ...current, usageLimit: event.target.value }))} placeholder="Maximum total uses, blank means unlimited" min="0" step="1" />
           <input type="datetime-local" value={voucherForm.startsAt} onChange={(event) => setVoucherForm((current) => ({ ...current, startsAt: event.target.value }))} required />
           <input type="datetime-local" value={voucherForm.endsAt} onChange={(event) => setVoucherForm((current) => ({ ...current, endsAt: event.target.value }))} required />
+          <label className="choice-row full-span">
+            <input type="checkbox" checked={voucherForm.active} onChange={(event) => setVoucherForm((current) => ({ ...current, active: event.target.checked }))} />
+            <ToggleRight size={18} />
+            Active voucher
+          </label>
           <button className="secondary-button" type="submit">Create voucher</button>
         </form>
+        <section className="admin-card voucher-list-panel">
+          <div className="panel-heading">
+            <h3>Existing vouchers</h3>
+            <button className="secondary-button" type="button" onClick={loadVouchers}>
+              <RefreshCw size={16} />
+              Load
+            </button>
+          </div>
+          <div className="voucher-list">
+            {vouchers.length === 0 && <p className="empty-state">No vouchers loaded.</p>}
+            {vouchers.map((voucher) => {
+              const active = voucher.active !== false
+              const used = Number(voucher.usedCount ?? 0)
+              const limit = Number(voucher.usageLimit ?? 0)
+              return (
+                <article className="voucher-row" key={voucher.id}>
+                  <div>
+                    <strong>{voucher.code}</strong>
+                    <p>{voucher.name}</p>
+                  </div>
+                  <span>{describeVoucherDiscount(voucher)}</span>
+                  <span>Min {formatMoney(voucher.minOrderAmount ?? 0)}</span>
+                  <span>{limit > 0 ? `${used}/${limit} uses` : `${used} uses`}</span>
+                  <button className={active ? 'toggle-button active' : 'toggle-button'} type="button" onClick={() => runAdminAction(() => toggleVoucherActive(voucher), 'Voucher status updated.')}>
+                    {active ? <ToggleRight size={24} /> : <ToggleLeft size={24} />}
+                    {active ? 'Active' : 'Inactive'}
+                  </button>
+                </article>
+              )
+            })}
+          </div>
+        </section>
+      </div>
+      <div className="order-filter-grid">
+        <select value={adminOrderDeliveryFilter} onChange={(event) => {
+          setAdminOrderDeliveryFilter(event.target.value)
+          setAdminOrderPage(1)
+        }}>
+          <option value="">All delivery methods</option>
+          {adminDeliveryMethods.map((method) => (
+            <option key={method} value={method}>{method}</option>
+          ))}
+        </select>
+        <select value={adminOrderPaymentFilter} onChange={(event) => {
+          setAdminOrderPaymentFilter(event.target.value)
+          setAdminOrderPage(1)
+        }}>
+          <option value="">All payment methods</option>
+          {adminPaymentMethods.map((method) => (
+            <option key={method} value={method}>{method}</option>
+          ))}
+        </select>
+        <input type="date" value={adminOrderDateFrom} onChange={(event) => {
+          setAdminOrderDateFrom(event.target.value)
+          setAdminOrderPage(1)
+        }} aria-label="Admin order date from" />
+        <input type="date" value={adminOrderDateTo} onChange={(event) => {
+          setAdminOrderDateTo(event.target.value)
+          setAdminOrderPage(1)
+        }} aria-label="Admin order date to" />
       </div>
       <div className="table-list">
-        {adminOrders.length === 0 && <p className="empty-state">Tài khoản ROLE_USER sẽ bị backend trả 403 ở màn này.</p>}
-        {adminOrders.map((order) => (
+        {filteredAdminOrders.length === 0 && <p className="empty-state">No admin orders matched this filter.</p>}
+        {pagedAdminOrders.pageItems.map((order) => (
           <article className="order-card" key={order.id}>
             <div>
               <h3>{order.id}</h3>
@@ -2265,6 +3269,12 @@ function AdminPanel({
           </article>
         ))}
       </div>
+      <PaginationControls
+        currentPage={pagedAdminOrders.currentPage}
+        label={`${filteredAdminOrders.length} orders`}
+        setPage={setAdminOrderPage}
+        totalPages={pagedAdminOrders.totalPages}
+      />
     </section>
   )
 }
@@ -2281,10 +3291,26 @@ function MetricCard({ detail, icon: Icon, label, value }) {
 }
 
 function ActiveList({ items, onToggle, title }) {
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const filteredItems = useMemo(() => items.filter((item) => matchesAdminSearch(item, search)), [items, search])
+  const pagedItems = useMemo(() => paginateItems(filteredItems, page), [filteredItems, page])
+
   return (
     <div className="active-list">
-      <h4>{title}</h4>
-      {items.slice(0, 8).map((item) => {
+      <div className="active-list-heading">
+        <h4>{title}</h4>
+        <input
+          className="admin-search-input"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value)
+            setPage(1)
+          }}
+          placeholder={`Search ${title.toLowerCase()} by name or id`}
+        />
+      </div>
+      {pagedItems.pageItems.map((item) => {
         const active = item.active !== false
         return (
           <article className="toggle-row" key={item.id}>
@@ -2299,7 +3325,29 @@ function ActiveList({ items, onToggle, title }) {
           </article>
         )
       })}
-      {items.length === 0 && <p className="empty-state">No records loaded.</p>}
+      {filteredItems.length === 0 && <p className="empty-state">No records matched this search.</p>}
+      <PaginationControls
+        currentPage={pagedItems.currentPage}
+        label={`${filteredItems.length} records`}
+        setPage={setPage}
+        totalPages={pagedItems.totalPages}
+      />
+    </div>
+  )
+}
+
+function PaginationControls({ currentPage, label, setPage, totalPages }) {
+  return (
+    <div className="pagination-controls">
+      <span>{label} · Page {currentPage}/{totalPages}</span>
+      <div>
+        <button className="secondary-button" type="button" disabled={currentPage <= 1} onClick={() => setPage((page) => Math.max(page - 1, 1))}>
+          Prev
+        </button>
+        <button className="secondary-button" type="button" disabled={currentPage >= totalPages} onClick={() => setPage((page) => Math.min(page + 1, totalPages))}>
+          Next
+        </button>
+      </div>
     </div>
   )
 }
