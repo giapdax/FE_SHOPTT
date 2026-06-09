@@ -17,6 +17,9 @@ export const authApi = {
   logoutAll: () => apiRequest('/api/auth/logout-all', { method: 'POST' }),
   sendPhoneOtp: (payload) => apiRequest('/api/auth/phone-otp/send', { method: 'POST', body: jsonBody(payload) }),
   verifyPhoneOtp: (payload) => apiRequest('/api/auth/phone-otp/verify', { method: 'POST', body: jsonBody(payload) }),
+  sendForgotPasswordOtp: (payload) => apiRequest('/api/auth/forgot-password/send-otp', { method: 'POST', body: jsonBody(payload) }),
+  resetForgotPassword: (payload) => apiRequest('/api/auth/forgot-password/reset', { method: 'POST', body: jsonBody(payload) }),
+  changePassword: (payload) => apiRequest('/api/auth/password/change', { method: 'POST', body: jsonBody(payload) }),
   resendVerify: () => apiRequest('/api/auth/resend-verify-user'),
   verifyUser: (token) => apiRequest(`/api/auth/verify-user?token=${encodeURIComponent(token)}`),
 }

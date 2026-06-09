@@ -76,19 +76,6 @@ const orderStatuses = [
 const fallbackGhnProvinces = [{ ProvinceID: 202, ProvinceName: 'Da Nang' }]
 const fallbackGhnDistricts = [{ DistrictID: 1524, DistrictName: 'Hai Chau', ProvinceID: 202 }]
 const fallbackGhnWards = [{ WardCode: '40101', WardName: 'Thach Thang', DistrictID: 1524 }]
-const emptyStoreForm = {
-  code: '',
-  name: '',
-  phone: '',
-  provinceId: '',
-  provinceName: '',
-  districtId: '',
-  districtName: '',
-  wardCode: '',
-  wardName: '',
-  detailAddress: '',
-  active: true,
-}
 const emptyVoucherForm = {
   code: '',
   name: '',
@@ -126,6 +113,30 @@ function carrierToForm(carrier) {
     maxActiveOrders: carrier?.maxActiveOrders ?? 10,
     active: carrier?.active !== false,
   }
+}
+
+function provinceIdOf(item) {
+  return item?.ProvinceID ?? item?.provinceId ?? item?.id ?? ''
+}
+
+function provinceNameOf(item) {
+  return item?.ProvinceName ?? item?.provinceName ?? item?.name ?? ''
+}
+
+function districtIdOf(item) {
+  return item?.DistrictID ?? item?.districtId ?? item?.id ?? ''
+}
+
+function districtNameOf(item) {
+  return item?.DistrictName ?? item?.districtName ?? item?.name ?? ''
+}
+
+function wardCodeOf(item) {
+  return item?.WardCode ?? item?.wardCode ?? item?.code ?? item?.id ?? ''
+}
+
+function wardNameOf(item) {
+  return item?.WardName ?? item?.wardName ?? item?.name ?? ''
 }
 
 function formatCatalogImportMessage(result) {
@@ -298,6 +309,16 @@ function paginateItems(items, page, pageSize = adminPageSize) {
   }
 }
 
+function validatePasswordForm(form) {
+  if (!/^(?=.*[A-Z])(?=.*\d).{8,}$/.test(form.newPassword)) {
+    return 'Password must be at least 8 characters and include an uppercase letter and a number.'
+  }
+  if (form.newPassword !== form.confirmPassword) {
+    return 'Confirm password does not match.'
+  }
+  return ''
+}
+
 function App() {
   const [view, setView] = useState('shop')
   const [status, setStatus] = useState('loading')
@@ -307,6 +328,8 @@ function App() {
   const [authMode, setAuthMode] = useState('login')
   const [authForm, setAuthForm] = useState({ email: '', password: '' })
   const [phoneOtpForm, setPhoneOtpForm] = useState({ phone: '', otp: '' })
+  const [forgotPasswordForm, setForgotPasswordForm] = useState({ email: '', otp: '', newPassword: '', confirmPassword: '', otpSent: false })
+  const [changePasswordForm, setChangePasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
   const [products, setProducts] = useState([])
   const [categories, setCategories] = useState([])
   const [brands, setBrands] = useState([])
@@ -346,6 +369,8 @@ function App() {
 
   const authenticated = Boolean(authEmail)
   const isAdmin = authUser?.roles?.includes('ROLE_ADMIN') ?? false
+  const isStaff = authUser?.roles?.includes('ROLE_STAFF') ?? false
+  const canAccessAdmin = isAdmin || isStaff
   const isCarrier = authUser?.roles?.includes('ROLE_CARRIER') ?? false
   const canBypassPhoneVerification = authUser?.roles?.some((role) => ['ROLE_ADMIN', 'ROLE_STAFF'].includes(role)) ?? false
 
@@ -432,13 +457,13 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (view === 'admin' && !isAdmin) {
+    if (view === 'admin' && !canAccessAdmin) {
       queueMicrotask(() => setView('shop'))
     }
     if (view === 'carrier' && !isCarrier) {
       queueMicrotask(() => setView('shop'))
     }
-  }, [isAdmin, isCarrier, view])
+  }, [canAccessAdmin, isCarrier, view])
 
   const loadCatalog = useCallback(async () => {
     setStatus('loading')
@@ -598,6 +623,8 @@ function App() {
   async function handleAuthSubmit(event) {
     event.preventDefault()
 
+    if (authMode === 'forgot') return
+
     try {
       await (authMode === 'login' ? authApi.login(authForm) : authApi.register(authForm))
 
@@ -616,6 +643,61 @@ function App() {
       showMessage('Đăng nhập thành công.')
     } catch (error) {
       showMessage(error.message)
+    }
+  }
+
+  async function sendForgotPasswordOtp() {
+    try {
+      const email = forgotPasswordForm.email.trim()
+      await authApi.sendForgotPasswordOtp({ email })
+      setForgotPasswordForm((current) => ({ ...current, email, otpSent: true }))
+      showMessage('OTP da duoc gui ve email cua ban.')
+    } catch (error) {
+      showMessage(getErrorMessage(error))
+    }
+  }
+
+  async function resetForgotPassword(event) {
+    event.preventDefault()
+    const validationError = validatePasswordForm(forgotPasswordForm)
+    if (validationError) {
+      showMessage(validationError)
+      return
+    }
+
+    try {
+      await authApi.resetForgotPassword({
+        email: forgotPasswordForm.email.trim(),
+        otp: forgotPasswordForm.otp.trim(),
+        newPassword: forgotPasswordForm.newPassword,
+        confirmPassword: forgotPasswordForm.confirmPassword,
+      })
+      setForgotPasswordForm({ email: '', otp: '', newPassword: '', confirmPassword: '', otpSent: false })
+      setAuthMode('login')
+      showMessage('Dat lai mat khau thanh cong. Hay dang nhap lai.')
+    } catch (error) {
+      showMessage(getErrorMessage(error))
+    }
+  }
+
+  async function changePassword(event) {
+    event.preventDefault()
+    const validationError = validatePasswordForm(changePasswordForm)
+    if (validationError) {
+      showMessage(validationError)
+      return
+    }
+
+    try {
+      await authApi.changePassword({
+        currentPassword: changePasswordForm.currentPassword,
+        newPassword: changePasswordForm.newPassword,
+        confirmPassword: changePasswordForm.confirmPassword,
+      })
+      setChangePasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' })
+      showMessage('Doi mat khau thanh cong.')
+    } catch (error) {
+      showMessage(getErrorMessage(error))
     }
   }
 
@@ -684,7 +766,7 @@ function App() {
   async function addToCart(product) {
     const variant = product.variants?.find((item) => item.id === selectedVariantByProduct[product.id])
     if (!variant) {
-      showMessage('Chá»n size/variant trÆ°á»›c khi thÃªm vÃ o giá».')
+      showMessage('Vui long chọn biến thể sản phẩm trước khi thêm vào giỏ hàng.')
       return
     }
 
@@ -782,7 +864,7 @@ function App() {
     }
   }
 
-  async function saveAddress(event) {
+  async function saveAddress(event, addressPayload = addressForm) {
     event.preventDefault()
     if (!authenticated) {
       showMessage('Cần đăng nhập để lưu địa chỉ.')
@@ -791,9 +873,9 @@ function App() {
 
     try {
       await addressApi.create({
-          ...addressForm,
-          provinceId: Number(addressForm.provinceId),
-          districtId: Number(addressForm.districtId),
+          ...addressPayload,
+          provinceId: Number(addressPayload.provinceId),
+          districtId: Number(addressPayload.districtId),
       })
       setAddressForm(initialAddress)
       await loadAddresses()
@@ -1036,7 +1118,7 @@ function App() {
           <button className={view === 'wishlist' ? 'active' : ''} type="button" onClick={() => setView('wishlist')}>
             Wishlist
           </button>
-          {isAdmin && (
+          {canAccessAdmin && (
             <button className={view === 'admin' ? 'active' : ''} type="button" onClick={() => setView('admin')}>
               Admin
             </button>
@@ -1307,10 +1389,10 @@ function App() {
           <section className="two-column">
             <div className="panel">
               <div className="panel-heading">
-                <h2>{authenticated ? 'Account' : authMode === 'login' ? 'Login' : 'Register'}</h2>
+                <h2>{authenticated ? 'Account' : authMode === 'login' ? 'Login' : authMode === 'register' ? 'Register' : 'Forgot password'}</h2>
                 {authenticated && <span>{authEmail}</span>}
               </div>
-              {!authenticated ? (
+              {!authenticated && authMode !== 'forgot' ? (
                 <form className="form-grid" onSubmit={handleAuthSubmit}>
                   <input
                     type="email"
@@ -1340,6 +1422,65 @@ function App() {
                     onClick={() => setAuthMode((current) => (current === 'login' ? 'register' : 'login'))}
                   >
                     {authMode === 'login' ? 'Need an account?' : 'Already have account?'}
+                  </button>
+                  {authMode === 'login' && (
+                    <button className="secondary-button" type="button" onClick={() => setAuthMode('forgot')}>
+                      Forgot password?
+                    </button>
+                  )}
+                </form>
+              ) : !authenticated ? (
+                <form className="form-grid" onSubmit={resetForgotPassword}>
+                  <input
+                    type="email"
+                    value={forgotPasswordForm.email}
+                    onChange={(event) => setForgotPasswordForm((current) => ({ ...current, email: event.target.value }))}
+                    placeholder="Email"
+                    required
+                  />
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    disabled={!forgotPasswordForm.email.trim()}
+                    onClick={sendForgotPasswordOtp}
+                  >
+                    Send OTP
+                  </button>
+                  {forgotPasswordForm.otpSent && (
+                    <>
+                      <input
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={forgotPasswordForm.otp}
+                        onChange={(event) => setForgotPasswordForm((current) => ({ ...current, otp: event.target.value }))}
+                        placeholder="OTP from email"
+                        required
+                      />
+                      <input
+                        type="password"
+                        value={forgotPasswordForm.newPassword}
+                        onChange={(event) => setForgotPasswordForm((current) => ({ ...current, newPassword: event.target.value }))}
+                        placeholder="New password"
+                        required
+                      />
+                      <input
+                        type="password"
+                        value={forgotPasswordForm.confirmPassword}
+                        onChange={(event) => setForgotPasswordForm((current) => ({ ...current, confirmPassword: event.target.value }))}
+                        placeholder="Confirm new password"
+                        required
+                      />
+                      <button
+                        className="primary-button"
+                        type="submit"
+                        disabled={forgotPasswordForm.otp.trim().length !== 6}
+                      >
+                        Reset password
+                      </button>
+                    </>
+                  )}
+                  <button className="secondary-button" type="button" onClick={() => setAuthMode('login')}>
+                    Back to login
                   </button>
                 </form>
               ) : (
@@ -1388,6 +1529,40 @@ function App() {
                       <p className="success-text">Admin/staff checkout bypass is enabled.</p>
                     )}
                   </div>
+                  <form className="phone-verification-card" onSubmit={changePassword}>
+                    <div className="panel-heading">
+                      <h3>Change password</h3>
+                      <span className="status-pill is-muted">Current password</span>
+                    </div>
+                    <input
+                      type="password"
+                      value={changePasswordForm.currentPassword}
+                      onChange={(event) => setChangePasswordForm((current) => ({ ...current, currentPassword: event.target.value }))}
+                      placeholder="Current password"
+                      required
+                    />
+                    <input
+                      type="password"
+                      value={changePasswordForm.newPassword}
+                      onChange={(event) => setChangePasswordForm((current) => ({ ...current, newPassword: event.target.value }))}
+                      placeholder="New password"
+                      required
+                    />
+                    <input
+                      type="password"
+                      value={changePasswordForm.confirmPassword}
+                      onChange={(event) => setChangePasswordForm((current) => ({ ...current, confirmPassword: event.target.value }))}
+                      placeholder="Confirm new password"
+                      required
+                    />
+                    <button
+                      className="secondary-button"
+                      type="submit"
+                      disabled={!changePasswordForm.currentPassword}
+                    >
+                      Change password
+                    </button>
+                  </form>
                   <button className="secondary-button" type="button" onClick={() => setView('orders')}>
                     <PackageCheck size={18} />
                     My orders
@@ -1466,11 +1641,12 @@ function App() {
           />
         )}
 
-        {view === 'admin' && isAdmin && (
+        {view === 'admin' && canAccessAdmin && (
           <AdminPanel
             adminOrders={adminOrders}
             adminStatus={adminStatus}
             brands={brands}
+            canManageUsersAndCarriers={isAdmin}
             categories={categories}
             products={products}
             reloadCatalog={loadCatalog}
@@ -1730,6 +1906,19 @@ function AddressPanel({ addressForm, addresses, authenticated, deleteAddress, sa
   const [districts, setDistricts] = useState([])
   const [wards, setWards] = useState([])
 
+  function handleSaveAddress(event) {
+    const province = provinces.find((item) => String(provinceIdOf(item)) === String(addressForm.provinceId))
+    const district = districts.find((item) => String(districtIdOf(item)) === String(addressForm.districtId))
+    const ward = wards.find((item) => String(wardCodeOf(item)) === String(addressForm.wardCode))
+
+    saveAddress(event, {
+      ...addressForm,
+      provinceName: provinceNameOf(province) || addressForm.provinceName,
+      districtName: districtNameOf(district) || addressForm.districtName,
+      wardName: wardNameOf(ward) || addressForm.wardName,
+    })
+  }
+
   useEffect(() => {
     let ignore = false
     async function loadProvinces() {
@@ -1792,7 +1981,7 @@ function AddressPanel({ addressForm, addresses, authenticated, deleteAddress, sa
         <h2>Addresses</h2>
         <span>{addresses.length}</span>
       </div>
-      <form className="form-grid address-grid" onSubmit={saveAddress}>
+      <form className="form-grid address-grid" onSubmit={handleSaveAddress}>
         <input
           value={addressForm.receiverName}
           onChange={(event) => setAddressForm((current) => ({ ...current, receiverName: event.target.value }))}
@@ -1808,11 +1997,11 @@ function AddressPanel({ addressForm, addresses, authenticated, deleteAddress, sa
         <select
           value={addressForm.provinceId}
           onChange={(event) => {
-            const province = provinces.find((item) => String(item.ProvinceID) === event.target.value)
+            const province = provinces.find((item) => String(provinceIdOf(item)) === event.target.value)
             setAddressForm((current) => ({
               ...current,
-              provinceId: province?.ProvinceID ?? '',
-              provinceName: province?.ProvinceName ?? '',
+              provinceId: provinceIdOf(province),
+              provinceName: provinceNameOf(province),
               districtId: '',
               districtName: '',
               wardCode: '',
@@ -1823,17 +2012,17 @@ function AddressPanel({ addressForm, addresses, authenticated, deleteAddress, sa
         >
           <option value="">Province</option>
           {provinces.map((item) => (
-            <option key={item.ProvinceID} value={item.ProvinceID}>{item.ProvinceName}</option>
+            <option key={provinceIdOf(item)} value={provinceIdOf(item)}>{provinceNameOf(item)}</option>
           ))}
         </select>
         <select
           value={addressForm.districtId}
           onChange={(event) => {
-            const district = districts.find((item) => String(item.DistrictID) === event.target.value)
+            const district = districts.find((item) => String(districtIdOf(item)) === event.target.value)
             setAddressForm((current) => ({
               ...current,
-              districtId: district?.DistrictID ?? '',
-              districtName: district?.DistrictName ?? '',
+              districtId: districtIdOf(district),
+              districtName: districtNameOf(district),
               wardCode: '',
               wardName: '',
             }))
@@ -1842,24 +2031,24 @@ function AddressPanel({ addressForm, addresses, authenticated, deleteAddress, sa
         >
           <option value="">District</option>
           {districts.map((item) => (
-            <option key={item.DistrictID} value={item.DistrictID}>{item.DistrictName}</option>
+            <option key={districtIdOf(item)} value={districtIdOf(item)}>{districtNameOf(item)}</option>
           ))}
         </select>
         <select
           value={addressForm.wardCode}
           onChange={(event) => {
-            const ward = wards.find((item) => item.WardCode === event.target.value)
+            const ward = wards.find((item) => String(wardCodeOf(item)) === event.target.value)
             setAddressForm((current) => ({
               ...current,
-              wardCode: ward?.WardCode ?? '',
-              wardName: ward?.WardName ?? '',
+              wardCode: wardCodeOf(ward),
+              wardName: wardNameOf(ward),
             }))
           }}
           required
         >
           <option value="">Ward</option>
           {wards.map((item) => (
-            <option key={item.WardCode} value={item.WardCode}>{item.WardName}</option>
+            <option key={wardCodeOf(item)} value={wardCodeOf(item)}>{wardNameOf(item)}</option>
           ))}
         </select>
         <input
@@ -2255,25 +2444,25 @@ function CarrierPanel() {
               <div>
                 <p>Ship fee {formatMoney(shipment.shipmentShippingFee ?? shipment.orderShippingFee)}</p>
                 <p>{new Date(shipment.orderCreatedAt).toLocaleString('vi-VN')}</p>
-                {shipment.shippingStatus === 'READY_FOR_PICKUP' && (
+                {shipment.orderStatus === 'READY_FOR_PICKUP' && shipment.shippingStatus === 'READY_FOR_PICKUP' && shipment.assignmentStatus === 'ASSIGNED' && (
                   <button
                     className="secondary-button"
                     type="button"
-                    onClick={() => updateShipmentAction(() => carrierApi.markPickedUp(shipment.assignmentId), 'Shipment is now shipping.')}
+                    onClick={() => updateShipmentAction(() => carrierApi.markPickedUp(shipment.assignmentId), 'Shipment picked up.')}
                   >
-                    Picked up
+                    Pick up
                   </button>
                 )}
-                {shipment.shippingStatus === 'SHIPPING' && (
+                {shipment.orderStatus === 'READY_FOR_PICKUP' && shipment.shippingStatus === 'READY_FOR_PICKUP' && shipment.assignmentStatus === 'ACCEPTED' && (
                   <button
                     className="secondary-button"
                     type="button"
-                    onClick={() => updateShipmentAction(() => carrierApi.markDelivered(shipment.assignmentId), 'Shipment delivered.')}
+                    onClick={() => updateShipmentAction(() => carrierApi.markDelivered(shipment.assignmentId), 'Shipment is now shipping.')}
                   >
-                    Delivered
+                    Delivery
                   </button>
                 )}
-                {shipment.shippingStatus === 'DELIVERED' && shipment.assignmentStatus !== 'COMPLETED' && (
+                {shipment.orderStatus === 'SHIPPING' && shipment.shippingStatus === 'SHIPPING' && shipment.assignmentStatus === 'ACCEPTED' && (
                   <button
                     className="secondary-button"
                     type="button"
@@ -2295,6 +2484,7 @@ function AdminPanel({
   adminOrders,
   adminStatus,
   brands,
+  canManageUsersAndCarriers,
   categories,
   loadAdminOrders,
   products,
@@ -2311,8 +2501,6 @@ function AdminPanel({
   const [userSearch, setUserSearch] = useState('')
   const [userPage, setUserPage] = useState(1)
   const [storeProvinces, setStoreProvinces] = useState([])
-  const [storeDistricts, setStoreDistricts] = useState([])
-  const [storeWards, setStoreWards] = useState([])
   const [carrierDistricts, setCarrierDistricts] = useState([])
   const [inventoryBrandFilter, setInventoryBrandFilter] = useState('all')
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState('all')
@@ -2320,7 +2508,6 @@ function AdminPanel({
   const [variantInventory, setVariantInventory] = useState([])
   const [brandForm, setBrandForm] = useState({ name: '', slug: '', description: '', active: true })
   const [categoryForm, setCategoryForm] = useState({ name: '', slug: '', description: '', active: true })
-  const [storeForm, setStoreForm] = useState(emptyStoreForm)
   const [inventoryForm, setInventoryForm] = useState({ productVariantId: '', storeId: '', quantity: 1, note: '' })
   const [voucherForm, setVoucherForm] = useState(emptyVoucherForm)
   const [vouchers, setVouchers] = useState([])
@@ -2414,12 +2601,14 @@ function AdminPanel({
   useEffect(() => {
     queueMicrotask(() => {
       loadDashboard()
-      loadUsers()
       loadVouchers()
-      loadCarriers()
       loadAdminOrders()
+      if (canManageUsersAndCarriers) {
+        loadUsers()
+        loadCarriers()
+      }
     })
-  }, [loadAdminOrders, loadCarriers, loadDashboard, loadUsers, loadVouchers])
+  }, [canManageUsersAndCarriers, loadAdminOrders, loadCarriers, loadDashboard, loadUsers, loadVouchers])
 
   useEffect(() => {
     let ignore = false
@@ -2436,46 +2625,6 @@ function AdminPanel({
       ignore = true
     }
   }, [])
-
-  useEffect(() => {
-    let ignore = false
-    async function loadStoreDistricts() {
-      if (!storeForm.provinceId) {
-        setStoreDistricts([])
-        return
-      }
-      try {
-        const data = await ghnApi.getDistricts(storeForm.provinceId)
-        if (!ignore) setStoreDistricts(Array.isArray(data) ? data : [])
-      } catch {
-        if (!ignore) setStoreDistricts(fallbackGhnDistricts)
-      }
-    }
-    loadStoreDistricts()
-    return () => {
-      ignore = true
-    }
-  }, [storeForm.provinceId])
-
-  useEffect(() => {
-    let ignore = false
-    async function loadStoreWards() {
-      if (!storeForm.districtId) {
-        setStoreWards([])
-        return
-      }
-      try {
-        const data = await ghnApi.getWards(storeForm.districtId)
-        if (!ignore) setStoreWards(Array.isArray(data) ? data : [])
-      } catch {
-        if (!ignore) setStoreWards(fallbackGhnWards)
-      }
-    }
-    loadStoreWards()
-    return () => {
-      ignore = true
-    }
-  }, [storeForm.districtId])
 
   useEffect(() => {
     let ignore = false
@@ -2521,7 +2670,11 @@ function AdminPanel({
     try {
       await action()
       setAdminMessage(successMessage)
-      await Promise.allSettled([loadCarriers(), loadDashboard(), loadUsers(), loadVouchers(), reloadCatalog()])
+      const reloads = [loadDashboard(), loadVouchers(), reloadCatalog()]
+      if (canManageUsersAndCarriers) {
+        reloads.push(loadCarriers(), loadUsers())
+      }
+      await Promise.allSettled(reloads)
     } catch (error) {
       setAdminMessage(getErrorMessage(error))
     }
@@ -2545,28 +2698,6 @@ function AdminPanel({
       ...voucher,
       active: voucher.active === false,
     }))
-  }
-
-  function buildStorePayload() {
-    const province = storeProvinces.find((item) => String(item.ProvinceID) === String(storeForm.provinceId))
-    const district = storeDistricts.find((item) => String(item.DistrictID) === String(storeForm.districtId))
-    const ward = storeWards.find((item) => item.WardCode === storeForm.wardCode)
-
-    return {
-      code: storeForm.code.trim(),
-      name: storeForm.name.trim(),
-      phone: storeForm.phone.trim(),
-      active: storeForm.active,
-      address: {
-        provinceId: Number(storeForm.provinceId),
-        provinceName: storeForm.provinceName || province?.ProvinceName || '',
-        districtId: Number(storeForm.districtId),
-        districtName: storeForm.districtName || district?.DistrictName || '',
-        wardCode: storeForm.wardCode,
-        wardName: storeForm.wardName || ward?.WardName || '',
-        detailAddress: storeForm.detailAddress.trim(),
-      },
-    }
   }
 
   function buildCarrierPayload() {
@@ -2608,7 +2739,7 @@ function AdminPanel({
   return (
     <section className="panel wide-panel">
       <div className="panel-heading">
-        <h2>Admin orders</h2>
+        <h2>ADMIN DASHBOARD</h2>
         <div className="inline-actions">
           <input
             className="admin-search-input"
@@ -2688,6 +2819,7 @@ function AdminPanel({
       </div>
 
       <div className="admin-management-grid">
+        {canManageUsersAndCarriers && (
         <section className="admin-panel-block">
           <div className="panel-heading">
             <h3>User management</h3>
@@ -2806,7 +2938,9 @@ function AdminPanel({
             Logout all users
           </button>
         </section>
+        )}
 
+        {canManageUsersAndCarriers && (
         <section className="admin-panel-block carrier-admin-panel">
           <div className="panel-heading">
             <h3>Carrier management</h3>
@@ -2929,6 +3063,7 @@ function AdminPanel({
             ))}
           </div>
         </section>
+        )}
 
         <section className="admin-panel-block">
           <div className="panel-heading">
@@ -2990,83 +3125,6 @@ function AdminPanel({
           <input value={categoryForm.slug} onChange={(event) => setCategoryForm((current) => ({ ...current, slug: event.target.value }))} placeholder="Slug" required />
           <input value={categoryForm.description} onChange={(event) => setCategoryForm((current) => ({ ...current, description: event.target.value }))} placeholder="Description" />
           <button className="secondary-button" type="submit">Create category</button>
-        </form>
-        <form
-          className="form-grid"
-          onSubmit={(event) => {
-            event.preventDefault()
-            runAdminAction(
-              async () => {
-                await adminApi.createStore(buildStorePayload())
-                setStoreForm(emptyStoreForm)
-              },
-              'Store created.',
-            )
-          }}
-        >
-          <h3>Store</h3>
-          <input value={storeForm.code} onChange={(event) => setStoreForm((current) => ({ ...current, code: event.target.value }))} placeholder="Code" required />
-          <input value={storeForm.name} onChange={(event) => setStoreForm((current) => ({ ...current, name: event.target.value }))} placeholder="Name" required />
-          <input value={storeForm.phone} onChange={(event) => setStoreForm((current) => ({ ...current, phone: event.target.value }))} placeholder="Phone" required />
-          <select
-            value={storeForm.provinceId}
-            onChange={(event) => {
-              const province = storeProvinces.find((item) => String(item.ProvinceID) === event.target.value)
-              setStoreForm((current) => ({
-                ...current,
-                provinceId: province?.ProvinceID ?? '',
-                provinceName: province?.ProvinceName ?? '',
-                districtId: '',
-                districtName: '',
-                wardCode: '',
-                wardName: '',
-              }))
-            }}
-            required
-          >
-            <option value="">Province</option>
-            {storeProvinces.map((item) => (
-              <option key={item.ProvinceID} value={item.ProvinceID}>{item.ProvinceName}</option>
-            ))}
-          </select>
-          <select
-            value={storeForm.districtId}
-            onChange={(event) => {
-              const district = storeDistricts.find((item) => String(item.DistrictID) === event.target.value)
-              setStoreForm((current) => ({
-                ...current,
-                districtId: district?.DistrictID ?? '',
-                districtName: district?.DistrictName ?? '',
-                wardCode: '',
-                wardName: '',
-              }))
-            }}
-            required
-          >
-            <option value="">District</option>
-            {storeDistricts.map((item) => (
-              <option key={item.DistrictID} value={item.DistrictID}>{item.DistrictName}</option>
-            ))}
-          </select>
-          <select
-            value={storeForm.wardCode}
-            onChange={(event) => {
-              const ward = storeWards.find((item) => item.WardCode === event.target.value)
-              setStoreForm((current) => ({
-                ...current,
-                wardCode: ward?.WardCode ?? '',
-                wardName: ward?.WardName ?? '',
-              }))
-            }}
-            required
-          >
-            <option value="">Ward</option>
-            {storeWards.map((item) => (
-              <option key={item.WardCode} value={item.WardCode}>{item.WardName}</option>
-            ))}
-          </select>
-          <input value={storeForm.detailAddress} onChange={(event) => setStoreForm((current) => ({ ...current, detailAddress: event.target.value }))} placeholder="Detail address" required />
-          <button className="secondary-button" type="submit">Create store</button>
         </form>
         <form
           className="form-grid"
