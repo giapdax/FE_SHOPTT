@@ -23,3 +23,4 @@ VITE_API_BASE_URL=https://your-backend-domain
 - Category and brand filters from `GET /api/categories` and `GET /api/brands`
 - Product detail panel
 - Local cart UI ready to connect to authenticated `/api/cart` endpoints
+# FE_SHOPTT

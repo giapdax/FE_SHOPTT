@@ -1,11 +1,11 @@
 import { apiRequest, jsonBody } from './client'
 
 export const catalogApi = {
-  getBrands: () => apiRequest('/api/brands'),
-  getCategories: () => apiRequest('/api/categories'),
-  getProducts: () => apiRequest('/api/products'),
+  getBrands: (includeInactive = false) => apiRequest(`/api/brands?includeInactive=${includeInactive}`),
+  getCategories: (includeInactive = false) => apiRequest(`/api/categories?includeInactive=${includeInactive}`),
+  getProducts: (includeInactive = false) => apiRequest(`/api/products?includeInactive=${includeInactive}`),
   getProduct: (id) => apiRequest(`/api/products/${id}`),
-  getStores: () => apiRequest('/api/stores'),
+  getStores: (includeInactive = false) => apiRequest(`/api/stores?includeInactive=${includeInactive}`),
   getPickupCandidates: (params) => apiRequest(`/api/stores/pickup-candidates?${new URLSearchParams(params)}`),
   getInventoryByVariant: (variantId) => apiRequest(`/api/inventory/variants/${variantId}`),
   importCatalog: (file) => {
